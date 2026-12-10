@@ -44,16 +44,26 @@
     "commands": [
       {
         "id": "agy-quota.onClick",
-        "title": "查看 Antigravity 配额详情"
+        "title": "View Antigravity Quota Details"
       },
       {
         "id": "agy-quota.refresh",
-        "title": "立即刷新 Antigravity 配额"
+        "title": "Refresh Antigravity Quota Now"
       }
     ],
     "configuration": {
       "title": "Antigravity Quota",
       "properties": {
+        "agyQuota.language": {
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "en",
+            "zh"
+          ],
+          "description": "UI language: auto (follow Alma/system language), en (English), or zh (Simplified Chinese)"
+        },
         "agyQuota.proxyUrl": {
           "type": "string",
           "default": "",

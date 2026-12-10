@@ -9,10 +9,122 @@ const EXEC_TIMEOUT_MS = 30000;
 const POST_CHAT_DEBOUNCE_MS = 2500;
 const MIN_AUTO_GAP_MS = 15000;
 const CACHE_KEY = "lastUsageSnapshot";
+const ALMA_API_BASE = process.env.ALMA_API_URL || "http://127.0.0.1:23001";
 
-// Full-width CJK grid alignment (4 CJK chars + 6 U+3000 = exact 10.000em in every macOS font)
-// Stretches Alma's native MaxWidth(260px) tooltip (~238.5px inner) to ~225px with 0.00px bar drift.
-const TOOLTIP_BAR_SPACER = "\u3000".repeat(6);
+const I18N = {
+  en: {
+    barWeekLabel: "7d",
+    loadingText: "G ...",
+    refreshingText: "G refreshing...",
+    offlineText: "G offline",
+    loadingTooltip: "Fetching Antigravity quota...",
+    offlineTooltip: (err) => `Failed to fetch Antigravity quota (click to retry)\n${err}`,
+    tooltipHeader: "Usage (Click for details / refresh)",
+    label5h: "5h limit",
+    labelWeek: "7d limit",
+    barSpacer: "\u2003".repeat(6), // Em space: 0.25px drift in SF Pro 11pt, safe on non-CJK systems
+    updatedAt: (t) => `Updated ${t}`,
+    lastError: (err) => `Last refresh failed: ${err}`,
+    fullQuota: "Full quota",
+    resettingSoon: "Resetting soon",
+    resetShort: (cd, at) => `in ${cd} (${at})`,
+    resetFull: (cd, at) => `Resets in ${cd} (${at})`,
+    quickPickTitle: "Antigravity Usage",
+    quickPickPlaceholder: "Click the bottom item to refresh quota",
+    refreshItem: (t) => (t ? `↻ Refresh Quota Now (Updated ${t})` : "↻ Refresh Quota Now"),
+    refreshSuccess: (g5, gw, c5, cw) =>
+      [
+        `Gemini 5h ${g5} · 7d ${gw}`,
+        c5 !== null ? `Claude/GPT 5h ${c5} · 7d ${cw}` : "",
+      ]
+        .filter(Boolean)
+        .join(" | "),
+    refreshError: (err) => `Failed to refresh Antigravity quota: ${err}`,
+    parseError: (err) => `Failed to parse agy-acp output: ${err}`,
+    emptyGroupsError: "No quota group data returned",
+    cmdDetailsTitle: "View Antigravity Quota Details",
+    cmdDetailsDesc: "Open detail popup or refresh quota",
+    cmdRefreshTitle: "Refresh Antigravity Quota Now",
+    cmdRefreshDesc: "Query latest agy-acp quota and update status bar",
+  },
+  zh: {
+    barWeekLabel: "周",
+    loadingText: "G ...",
+    refreshingText: "G 刷新中...",
+    offlineText: "G 离线",
+    loadingTooltip: "正在查询 Antigravity 配额...",
+    offlineTooltip: (err) => `获取 Antigravity 配额失败（点击重试）\n${err}`,
+    tooltipHeader: "Usage（点击查看详情 / 刷新）",
+    label5h: "五时限额",
+    labelWeek: "每周限额",
+    barSpacer: "\u3000".repeat(6), // Full-width CJK space: 0.00px drift in SF Pro & PingFang SC 11pt
+    updatedAt: (t) => `更新于 ${t}`,
+    lastError: (err) => `最近刷新异常: ${err}`,
+    fullQuota: "满额可用",
+    resettingSoon: "即将重置",
+    resetShort: (cd, at) => `${cd}后 (${at})`,
+    resetFull: (cd, at) => `Resets in ${cd} (${at})`,
+    quickPickTitle: "Antigravity Usage",
+    quickPickPlaceholder: "点击底部立即刷新配额",
+    refreshItem: (t) => (t ? `↻ 立即刷新配额（更新于 ${t}）` : "↻ 立即刷新配额"),
+    refreshSuccess: (g5, gw, c5, cw) =>
+      [
+        `Gemini 5h ${g5} · 周 ${gw}`,
+        c5 !== null ? `Claude/GPT 5h ${c5} · 周 ${cw}` : "",
+      ]
+        .filter(Boolean)
+        .join(" | "),
+    refreshError: (err) => `Antigravity 配额刷新失败: ${err}`,
+    parseError: (err) => `解析 agy-acp 输出失败: ${err}`,
+    emptyGroupsError: "未返回配额分组数据",
+    cmdDetailsTitle: "查看 Antigravity 配额详情",
+    cmdDetailsDesc: "打开原生详情弹窗或直接刷新",
+    cmdRefreshTitle: "立即刷新 Antigravity 配额",
+    cmdRefreshDesc: "查询 agy-acp 最新配额并更新状态栏",
+  },
+};
+
+function normalizeLang(raw) {
+  if (typeof raw !== "string") return null;
+  const low = raw.trim().toLowerCase();
+  if (low.startsWith("zh")) return "zh";
+  if (low.startsWith("en")) return "en";
+  return null;
+}
+
+function detectEnvLang(contextLocale) {
+  const candidates = [
+    process.env.LC_ALL,
+    process.env.LC_MESSAGES,
+    process.env.LANG,
+    Intl.DateTimeFormat().resolvedOptions().locale,
+    contextLocale,
+  ];
+  for (const c of candidates) {
+    const lang = normalizeLang(c);
+    if (lang) return lang;
+  }
+  return "en";
+}
+
+async function detectAlmaLang(contextLocale) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    const res = await fetch(`${ALMA_API_BASE}/api/settings`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const data = await res.json();
+      const lang = normalizeLang(data?.general?.language);
+      if (lang) return lang;
+    }
+  } catch {
+    // fallback to environment locale
+  }
+  return detectEnvLang(contextLocale);
+}
 
 function resolveBinary(configuredPath) {
   const custom = typeof configuredPath === "string" ? configuredPath.trim() : "";
@@ -53,7 +165,7 @@ function buildEnv(proxyUrl) {
   return env;
 }
 
-function runUsage(binary, env) {
+function runUsage(binary, env, t) {
   return new Promise((resolve, reject) => {
     const child = execFile(
       binary,
@@ -71,7 +183,7 @@ function runUsage(binary, env) {
           const parsed = JSON.parse(jsonStart >= 0 ? raw.slice(jsonStart) : raw);
           resolve(parsed);
         } catch (parseErr) {
-          reject(new Error(`解析 agy-acp 输出失败: ${parseErr.message}`));
+          reject(new Error(t.parseError(parseErr.message)));
         }
       }
     );
@@ -112,42 +224,17 @@ function colorBar(pct, width = 5) {
   return colorSquare(clamped).repeat(filled) + "⬜".repeat(width - filled);
 }
 
-function formatAlignedBarRow(label, pct) {
+function formatAlignedBarRow(label, pct, spacer) {
   const pctStr = pct !== null && pct !== undefined ? `${pct}%` : "--";
-  return `${label}${TOOLTIP_BAR_SPACER}${colorBar(pct, 5)}  ${pctStr}`;
+  return `${label}${spacer}${colorBar(pct, 5)}  ${pctStr}`;
 }
 
-function formatShortReset(isoString) {
-  if (!isoString) return "满额可用";
+function parseResetParts(isoString) {
+  if (!isoString) return null;
   const dt = new Date(isoString);
-  if (Number.isNaN(dt.getTime())) return "";
+  if (Number.isNaN(dt.getTime())) return null;
   const diffMs = dt.getTime() - Date.now();
-  let countdown = "即将重置";
-  if (diffMs > 0) {
-    const totalMin = Math.floor(diffMs / 60000);
-    const days = Math.floor(totalMin / 1440);
-    const hours = Math.floor((totalMin % 1440) / 60);
-    const mins = totalMin % 60;
-    if (days > 0) countdown = `${days}d ${hours}h后`;
-    else if (hours > 0) countdown = `${hours}h ${mins}m后`;
-    else countdown = `${Math.max(1, mins)}m后`;
-  }
-  const now = new Date();
-  const sameDay =
-    dt.getFullYear() === now.getFullYear() &&
-    dt.getMonth() === now.getMonth() &&
-    dt.getDate() === now.getDate();
-  const hhmm = `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
-  const at = sameDay ? hhmm : `${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())} ${hhmm}`;
-  return `${countdown} (${at})`;
-}
-
-function formatReset(isoString) {
-  if (!isoString) return "";
-  const dt = new Date(isoString);
-  if (Number.isNaN(dt.getTime())) return "";
-  const diffMs = dt.getTime() - Date.now();
-  let countdown = "";
+  let countdown = null;
   if (diffMs > 0) {
     const totalMin = Math.floor(diffMs / 60000);
     const days = Math.floor(totalMin / 1440);
@@ -156,8 +243,6 @@ function formatReset(isoString) {
     if (days > 0) countdown = `${days}d ${hours}h`;
     else if (hours > 0) countdown = `${hours}h ${mins}m`;
     else countdown = `${Math.max(1, mins)}m`;
-  } else {
-    countdown = "即将重置";
   }
   const now = new Date();
   const sameDay =
@@ -166,7 +251,22 @@ function formatReset(isoString) {
     dt.getDate() === now.getDate();
   const hhmm = `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
   const at = sameDay ? hhmm : `${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())} ${hhmm}`;
-  return `Resets in ${countdown} (${at})`;
+  return { countdown, at };
+}
+
+function formatShortReset(isoString, t) {
+  if (!isoString) return t.fullQuota;
+  const parts = parseResetParts(isoString);
+  if (!parts) return "";
+  if (!parts.countdown) return `${t.resettingSoon} (${parts.at})`;
+  return t.resetShort(parts.countdown, parts.at);
+}
+
+function formatFullReset(isoString, t) {
+  const parts = parseResetParts(isoString);
+  if (!parts) return "";
+  if (!parts.countdown) return `${t.resettingSoon} (${parts.at})`;
+  return t.resetFull(parts.countdown, parts.at);
 }
 
 function formatTime(ts) {
@@ -174,10 +274,10 @@ function formatTime(ts) {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
-function extractUsage(payload) {
+function extractUsage(payload, t) {
   const groups = payload?.command?.data?.groups;
   if (!Array.isArray(groups) || groups.length === 0) {
-    throw new Error("未返回配额分组数据");
+    throw new Error(t.emptyGroupsError);
   }
 
   const findGroup = (matcher) => groups.find((g) => matcher(String(g?.name || "")));
@@ -202,37 +302,37 @@ function extractUsage(payload) {
   };
 }
 
-function buildTooltip(usage, updatedAt, lastError) {
+function buildTooltip(usage, updatedAt, lastError, t) {
   const g = usage.gemini;
   const c = usage.thirdParty;
 
   const lines = [
-    "Usage（点击查看详情 / 刷新）",
+    t.tooltipHeader,
     "",
     "Gemini Models",
-    formatAlignedBarRow("五时限额", g.pct5h),
+    formatAlignedBarRow(t.label5h, g.pct5h, t.barSpacer),
   ];
-  if (g.reset5h) lines.push(formatReset(g.reset5h));
-  lines.push(formatAlignedBarRow("每周限额", g.pctWeek));
-  if (g.resetWeek) lines.push(formatReset(g.resetWeek));
+  if (g.reset5h) lines.push(formatFullReset(g.reset5h, t));
+  lines.push(formatAlignedBarRow(t.labelWeek, g.pctWeek, t.barSpacer));
+  if (g.resetWeek) lines.push(formatFullReset(g.resetWeek, t));
 
   if (c) {
     lines.push("");
     lines.push("Claude and GPT models");
-    lines.push(formatAlignedBarRow("五时限额", c.pct5h));
-    if (c.reset5h) lines.push(formatReset(c.reset5h));
-    lines.push(formatAlignedBarRow("每周限额", c.pctWeek));
-    if (c.resetWeek) lines.push(formatReset(c.resetWeek));
+    lines.push(formatAlignedBarRow(t.label5h, c.pct5h, t.barSpacer));
+    if (c.reset5h) lines.push(formatFullReset(c.reset5h, t));
+    lines.push(formatAlignedBarRow(t.labelWeek, c.pctWeek, t.barSpacer));
+    if (c.resetWeek) lines.push(formatFullReset(c.resetWeek, t));
   }
 
   lines.push("");
-  lines.push(`更新于 ${formatTime(updatedAt)}`);
-  if (lastError) lines.push(`最近刷新异常: ${lastError}`);
+  lines.push(t.updatedAt(formatTime(updatedAt)));
+  if (lastError) lines.push(t.lastError(lastError));
   return lines.join("\n");
 }
 
 export async function activate(context) {
-  const { logger, ui, commands, events, settings, storage } = context;
+  const { logger, ui, commands, events, settings, storage, i18n } = context;
 
   let disposed = false;
   let inFlight = false;
@@ -242,6 +342,7 @@ export async function activate(context) {
   let lastError = "";
   let pollTimer = null;
   let chatDebounceTimer = null;
+  let detectedLang = await detectAlmaLang(i18n?.locale);
 
   const statusItem = ui.createStatusBarItem({
     id: "agy-quota.statusBar",
@@ -259,22 +360,26 @@ export async function activate(context) {
       : DEFAULT_INTERVAL_SEC;
     const style = settings.get("agyQuota.statusBarStyle", "minimal") === "dot" ? "dot" : "minimal";
     const clickAction = settings.get("agyQuota.clickAction", "menu") === "refresh" ? "refresh" : "menu";
+    const rawLang = settings.get("agyQuota.language", "auto");
+    const lang = rawLang === "en" || rawLang === "zh" ? rawLang : detectedLang;
     return {
       proxyUrl: settings.get("agyQuota.proxyUrl", DEFAULT_PROXY),
       binaryPath: settings.get("agyQuota.binaryPath", ""),
       statusBarStyle: style,
       clickAction,
+      lang,
+      t: I18N[lang] || I18N.en,
       intervalMs: intervalSec * 1000,
     };
   };
 
   function renderStatusBar({ refreshing = false } = {}) {
     const cfg = getConfig();
+    const { t } = cfg;
+
     if (!lastUsage) {
-      statusItem.text = refreshing ? "G 刷新中..." : lastError ? "G 离线" : "G ...";
-      statusItem.tooltip = lastError
-        ? `获取 Antigravity 配额失败（点击重试）\n${lastError}`
-        : "正在查询 Antigravity 配额...";
+      statusItem.text = refreshing ? t.refreshingText : lastError ? t.offlineText : t.loadingText;
+      statusItem.tooltip = lastError ? t.offlineTooltip(lastError) : t.loadingTooltip;
       statusItem.show();
       return;
     }
@@ -286,13 +391,13 @@ export async function activate(context) {
     const suffix = refreshing ? " ↻" : lastError ? " !" : "";
 
     if (cfg.statusBarStyle === "dot") {
-      statusItem.text = `${colorDot(g.pct5h)} 5h ${p5} · ${colorDot(g.pctWeek)} 周 ${pw}${suffix}`;
+      statusItem.text = `${colorDot(g.pct5h)} 5h ${p5} · ${colorDot(g.pctWeek)} ${t.barWeekLabel} ${pw}${suffix}`;
     } else {
       const warn = minG <= 15 ? "⚠ " : "";
-      statusItem.text = `${warn}G 5h ${p5} · 周 ${pw}${suffix}`;
+      statusItem.text = `${warn}G 5h ${p5} · ${t.barWeekLabel} ${pw}${suffix}`;
     }
 
-    statusItem.tooltip = buildTooltip(lastUsage, lastSuccessAt, lastError);
+    statusItem.tooltip = buildTooltip(lastUsage, lastSuccessAt, lastError, t);
     statusItem.show();
   }
 
@@ -304,14 +409,15 @@ export async function activate(context) {
     if (manual) renderStatusBar({ refreshing: true });
 
     const cfg = getConfig();
+    const { t } = cfg;
     activeRefreshPromise = (async () => {
       try {
         const bin = resolveBinary(cfg.binaryPath);
         const env = buildEnv(cfg.proxyUrl);
-        const payload = await runUsage(bin, env);
+        const payload = await runUsage(bin, env, t);
         if (disposed) return;
 
-        lastUsage = extractUsage(payload);
+        lastUsage = extractUsage(payload, t);
         lastSuccessAt = Date.now();
         lastError = "";
         storage?.local?.set(CACHE_KEY, { usage: lastUsage, updatedAt: lastSuccessAt }).catch(() => {});
@@ -321,12 +427,12 @@ export async function activate(context) {
         if (manual && !silent) {
           const g = lastUsage.gemini;
           const c = lastUsage.thirdParty;
-          const summary = [
-            `Gemini 5h ${g.pct5h ?? "--"}% · 周 ${g.pctWeek ?? "--"}%`,
-            c ? `Claude/GPT 5h ${c.pct5h ?? "--"}% · 周 ${c.pctWeek ?? "--"}%` : "",
-          ]
-            .filter(Boolean)
-            .join(" | ");
+          const summary = t.refreshSuccess(
+            `${g.pct5h ?? "--"}%`,
+            `${g.pctWeek ?? "--"}%`,
+            c ? `${c.pct5h ?? "--"}%` : null,
+            c ? `${c.pctWeek ?? "--"}%` : null
+          );
           ui.showNotification(summary, { type: "info", duration: 4500 });
         }
       } catch (err) {
@@ -336,7 +442,7 @@ export async function activate(context) {
         logger.warn("Failed to fetch Antigravity quota:", msg);
         renderStatusBar({ refreshing: false });
         if (manual && !silent) {
-          ui.showNotification(`Antigravity 配额刷新失败: ${msg}`, {
+          ui.showNotification(t.refreshError(msg), {
             type: "warning",
             duration: 5000,
           });
@@ -351,42 +457,43 @@ export async function activate(context) {
   }
 
   async function showDetailsMenu() {
+    const { t } = getConfig();
     const items = [];
     if (lastUsage) {
       const g = lastUsage.gemini;
       const c = lastUsage.thirdParty;
       items.push({
         label: `${colorDot(g.pct5h)} Gemini · 5h limit — ${g.pct5h ?? "--"}%`,
-        description: `${colorBar(g.pct5h, 10)}  ${formatShortReset(g.reset5h)}`,
+        description: `${colorBar(g.pct5h, 10)}  ${formatShortReset(g.reset5h, t)}`,
         value: "noop",
       });
       items.push({
         label: `${colorDot(g.pctWeek)} Gemini · Weekly limit — ${g.pctWeek ?? "--"}%`,
-        description: `${colorBar(g.pctWeek, 10)}  ${formatShortReset(g.resetWeek)}`,
+        description: `${colorBar(g.pctWeek, 10)}  ${formatShortReset(g.resetWeek, t)}`,
         value: "noop",
       });
       if (c) {
         items.push({
           label: `${colorDot(c.pct5h)} Claude & GPT · 5h limit — ${c.pct5h ?? "--"}%`,
-          description: `${colorBar(c.pct5h, 10)}  ${formatShortReset(c.reset5h)}`,
+          description: `${colorBar(c.pct5h, 10)}  ${formatShortReset(c.reset5h, t)}`,
           value: "noop",
         });
         items.push({
           label: `${colorDot(c.pctWeek)} Claude & GPT · Weekly limit — ${c.pctWeek ?? "--"}%`,
-          description: `${colorBar(c.pctWeek, 10)}  ${formatShortReset(c.resetWeek)}`,
+          description: `${colorBar(c.pctWeek, 10)}  ${formatShortReset(c.resetWeek, t)}`,
           value: "noop",
         });
       }
     }
 
     items.push({
-      label: `↻ 立即刷新配额${lastSuccessAt ? `（更新于 ${formatTime(lastSuccessAt)}）` : ""}`,
+      label: t.refreshItem(lastSuccessAt ? formatTime(lastSuccessAt) : ""),
       value: "refresh",
     });
 
     const picked = await ui.showQuickPick(items, {
-      title: "Antigravity Usage",
-      placeholder: "点击底部立即刷新配额",
+      title: t.quickPickTitle,
+      placeholder: t.quickPickPlaceholder,
     });
 
     if (picked?.value === "refresh") {
@@ -419,10 +526,11 @@ export async function activate(context) {
 
   renderStatusBar({ refreshing: false });
 
+  const initialT = getConfig().t;
   const disposables = [
     commands.register("onClick", {
-      title: "查看 Antigravity 配额详情",
-      description: "打开原生详情弹窗或直接刷新",
+      title: initialT.cmdDetailsTitle,
+      description: initialT.cmdDetailsDesc,
       handler: async () => {
         const { clickAction } = getConfig();
         if (clickAction === "refresh") return refresh({ manual: true });
@@ -430,8 +538,8 @@ export async function activate(context) {
       },
     }),
     commands.register("refresh", {
-      title: "立即刷新 Antigravity 配额",
-      description: "查询 agy-acp 最新配额并更新状态栏",
+      title: initialT.cmdRefreshTitle,
+      description: initialT.cmdRefreshDesc,
       handler: () => refresh({ manual: true }),
     }),
     events.on("chat.message.didReceive", () => {
@@ -445,10 +553,15 @@ export async function activate(context) {
       }, POST_CHAT_DEBOUNCE_MS);
       chatDebounceTimer.unref?.();
     }),
-    settings.onDidChange((change) => {
+    settings.onDidChange(async (change) => {
       if (disposed) return;
       if (change?.key === "agyQuota.refreshIntervalSec") {
         resetPollTimer();
+      } else if (change?.key === "agyQuota.language") {
+        if (change.newValue === "auto") {
+          detectedLang = await detectAlmaLang(i18n?.locale);
+        }
+        renderStatusBar({ refreshing: inFlight });
       } else if (change?.key === "agyQuota.statusBarStyle") {
         renderStatusBar({ refreshing: inFlight });
       } else if (
@@ -463,7 +576,7 @@ export async function activate(context) {
   resetPollTimer();
   refresh({ manual: false });
 
-  logger.info("Antigravity Quota plugin v1.0.0 activated");
+  logger.info(`Antigravity Quota plugin v1.0.0 activated (lang=${getConfig().lang})`);
 
   return {
     dispose() {
