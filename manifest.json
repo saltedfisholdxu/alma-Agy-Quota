@@ -1,0 +1,95 @@
+{
+  "id": "agy-quota",
+  "name": "Antigravity Quota",
+  "version": "1.0.0",
+  "description": "Display Antigravity (agy-acp) 5-hour and weekly quota remaining in Alma's composer status bar, with aligned hover progress bars and a quick-refresh detail popup.",
+  "author": {
+    "name": "saltedfisholdxu",
+    "url": "https://github.com/saltedfisholdxu"
+  },
+  "homepage": "https://github.com/saltedfisholdxu/alma-Agy-Quota",
+  "repository": "https://github.com/saltedfisholdxu/alma-Agy-Quota",
+  "license": "Apache-2.0",
+  "keywords": [
+    "alma",
+    "alma-plugin",
+    "antigravity",
+    "agy",
+    "quota",
+    "usage",
+    "status-bar"
+  ],
+  "main": "main.mjs",
+  "engines": {
+    "alma": "^0.1.0"
+  },
+  "type": "ui",
+  "permissions": [
+    "notifications"
+  ],
+  "activationEvents": [
+    "onStartup"
+  ],
+  "contributes": {
+    "components": {
+      "statusBar": [
+        {
+          "id": "agy-quota.statusBar",
+          "alignment": "right",
+          "priority": 90,
+          "command": "agy-quota.onClick"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "id": "agy-quota.onClick",
+        "title": "查看 Antigravity 配额详情"
+      },
+      {
+        "id": "agy-quota.refresh",
+        "title": "立即刷新 Antigravity 配额"
+      }
+    ],
+    "configuration": {
+      "title": "Antigravity Quota",
+      "properties": {
+        "agyQuota.proxyUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Proxy URL for agy-acp requests (e.g. http://127.0.0.1:7890; leave empty to inherit system environment)"
+        },
+        "agyQuota.refreshIntervalSec": {
+          "type": "number",
+          "default": 180,
+          "minimum": 30,
+          "maximum": 3600,
+          "description": "Background auto-refresh interval in seconds"
+        },
+        "agyQuota.binaryPath": {
+          "type": "string",
+          "default": "",
+          "description": "Custom path to agy-acp executable (leave empty to auto-detect)"
+        },
+        "agyQuota.statusBarStyle": {
+          "type": "string",
+          "default": "minimal",
+          "enum": [
+            "minimal",
+            "dot"
+          ],
+          "description": "Status bar display style: minimal (plain text) or dot (colored status dots)"
+        },
+        "agyQuota.clickAction": {
+          "type": "string",
+          "default": "menu",
+          "enum": [
+            "menu",
+            "refresh"
+          ],
+          "description": "Status bar click action: menu (open detail popup) or refresh (refresh immediately)"
+        }
+      }
+    }
+  }
+}
